@@ -4,8 +4,9 @@ import { MOD } from "./util.js";
 import { markerCharacter, factsFor } from "./actors.js";
 import { GiverWindow } from "./apps/giver.js";
 
-const ICON = state => `modules/${MOD}/assets/marker-${state}.png`;
-const BADGE = state => `modules/${MOD}/assets/badge-${state}.png`;
+const ART = (kind, state) => `modules/${MOD}/assets/${kind}-${state}.png`;
+/** 마커는 틀(glyph)·룬 링(ring)·기호(sym) 3겹으로 구성 */
+const PARTS = ["ring", "glyph", "sym"];
 const TITLE = { available: "수령할 수 있는 퀘스트", ready: "완료할 수 있는 퀘스트" };
 
 /* ───────── 제공자 판별 ───────── */
@@ -56,11 +57,12 @@ let marks = [];
 const LAYERS = ["available", "ready"];
 const textures = {};
 let loading = null;
+const texKeys = LAYERS.flatMap(k => PARTS.map(p => `${p}-${k}`));
 /** 아이콘 텍스처를 먼저 불러와야 크기가 올바르게 적용됨 */
 function ensureTextures() {
-  if (LAYERS.every(k => textures[k])) return true;
+  if (texKeys.every(k => textures[k])) return true;
   const load = foundry.canvas?.loadTexture ?? globalThis.loadTexture;
-  loading ??= Promise.all(LAYERS.map(async k => { textures[k] = await load(ICON(k)); }))
+  loading ??= Promise.all(texKeys.map(async k => { const [p, st] = k.split("-"); textures[k] = await load(ART(p, st)); }))
     .then(() => drawCanvasMarkers())
     .catch(e => console.warn(`${MOD} | 마커 아이콘을 불러오지 못했습니다.`, e))
     .finally(() => { loading = null; });
@@ -69,16 +71,38 @@ function ensureTextures() {
 
 function makeMark(entry, size) {
   const c = new PIXI.Container();
-  const sprite = new PIXI.Sprite(textures[entry.state]);
-  sprite.anchor.set(0.5);
-  sprite.width = sprite.height = size;
-  c.addChild(sprite);
+  const part = (kind, scale = 1) => {
+    const sp = new PIXI.Sprite(textures[`${kind}-${entry.state}`]);
+    sp.anchor.set(0.5);
+    sp.width = sp.height = size * scale;
+    c.addChild(sp);
+    return sp;
+  };
+  c.fqj = { ring: part("ring"), glyph: part("glyph"), sym: part("sym"), size, seed: Math.random() * 6.28 };
   c.eventMode = "static";
   c.cursor = "pointer";
   // 주변의 빛 번짐은 클릭 영역에서 제외
   c.hitArea = new PIXI.Circle(0, 0, size * 0.26);
   c.on("pointerdown", ev => { ev.stopPropagation(); GiverWindow.open(entry.giver.uuid); });
   return c;
+}
+
+/** 모션: 룬 링은 천천히 회전, 틀은 숨 쉬듯 확대·축소, 기호는 위로 튀었다 내려앉음 */
+function animate(node, now) {
+  const f = node.fqj;
+  if (!f) return;
+  const t = now / 1000 + f.seed;
+  f.ring.rotation = t * 0.35;
+  f.ring.alpha = 0.7 + 0.3 * Math.sin(t * 1.6);
+  const breathe = 1 + 0.035 * Math.sin(t * 2.2);
+  f.glyph.scale.set(breathe * f.size / f.glyph.texture.width);
+  // 1.8초 주기: 0~0.35 점프, 0.35~0.55 착지 찌그러짐, 나머지 정지
+  const k = (t % 1.8) / 1.8;
+  let y = 0, sx = 1, sy = 1;
+  if (k < 0.2) { const u = k / 0.2; y = -Math.sin(u * Math.PI) * f.size * 0.07; sy = 1 + 0.08 * Math.sin(u * Math.PI); sx = 1 - 0.04 * Math.sin(u * Math.PI); }
+  else if (k < 0.3) { const u = (k - 0.2) / 0.1; sy = 1 - 0.12 * Math.sin(u * Math.PI); sx = 1 + 0.08 * Math.sin(u * Math.PI); }
+  f.sym.y = y;
+  f.sym.scale.set(sx * f.size / f.sym.texture.width, sy * f.size / f.sym.texture.height);
 }
 
 const canSee = point => game.user.isGM || canvas.visibility.testVisibility(point, { tolerance: 2 });
@@ -133,10 +157,12 @@ export function drawCanvasMarkers() {
 
 function tick() {
   if (!layer || layer.destroyed) return;
-  const bob = Math.sin(performance.now() / 520) * 3;
+  const now = performance.now();
+  const bob = Math.sin(now / 520) * 3;
   for (const { node, locate } of marks) {
     const p = locate();
     node.visible = !!p?.show;
+    animate(node, now);
     if (p) node.position.set(p.x, p.y - node.hitArea.radius - 4 + bob);
   }
 }
@@ -152,7 +178,7 @@ export function clearCanvasMarkers() {
 function badge(entry, extraClass) {
   const b = document.createElement("a");
   b.className = `fqj-badge ${entry.state} ${extraClass}`;
-  b.append(Object.assign(document.createElement("img"), { src: BADGE(entry.state), alt: TITLE[entry.state] }));
+  b.append(Object.assign(document.createElement("img"), { src: ART("badge", entry.state), alt: TITLE[entry.state] }));
   b.dataset.tooltip = TITLE[entry.state];
   b.title = TITLE[entry.state];
   b.addEventListener("pointerdown", ev => ev.stopPropagation());
@@ -225,11 +251,29 @@ function tacticsMark(id, entry) {
   b.className = `fqj-tac-mark ${entry.state}`;
   b.dataset.state = entry.state;
   b.title = `${entry.giver.name || "퀘스트"} — ${TITLE[entry.state]}`;
-  b.append(Object.assign(document.createElement("img"), { src: ICON(entry.state), alt: TITLE[entry.state], draggable: false }));
+  for (const kind of PARTS) b.append(Object.assign(document.createElement("img"), { className: `fqj-part-${kind}`, src: ART(kind, entry.state), alt: kind === "sym" ? TITLE[entry.state] : "", draggable: false }));
   // 아래의 택틱스 뷰가 클릭을 토큰 선택·이동으로 처리하지 않도록 막음
   for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "dblclick", "contextmenu"]) b.addEventListener(type, ev => ev.stopPropagation());
   b.addEventListener("click", ev => { ev.preventDefault(); ev.stopPropagation(); GiverWindow.open(entry.giver.uuid); });
   return b;
+}
+
+/* 카메라 이동 감지: 이동 중에는 마커를 숨기고, 멈춘 뒤 잠시 후 서서히 나타냄 */
+const CAM_SETTLE_MS = 220;
+let camSig = "", camMovedAt = 0;
+function cameraState(api) {
+  const v = api.view;
+  if (!v?.cam) return { moving: false, sig: "" };
+  const c = v.cam, t = v.camTarget ?? c;
+  const sig = [c.x, c.z, c.zoom, c.yaw, c.pitch].map(n => Number(n).toFixed(4)).join(",");
+  const eased = typeof v.cameraMoving === "function" ? !!v.cameraMoving() : sig !== [t.x, t.z, t.zoom, t.yaw, t.pitch].map(n => Number(n).toFixed(4)).join(",");
+  return { moving: eased, sig };
+}
+function cameraBusy(api, now) {
+  const { moving, sig } = cameraState(api);
+  if (moving || sig !== camSig) camMovedAt = now;
+  camSig = sig;
+  return now - camMovedAt < CAM_SETTLE_MS;
 }
 
 function tacticsFrame() {
@@ -243,6 +287,8 @@ function tacticsFrame() {
       tacticsLayer = Object.assign(document.createElement("div"), { id: "fqj-tactics" });
       host.append(tacticsLayer);
     }
+    const busy = cameraBusy(api, performance.now());
+    tacticsLayer.classList.toggle("moving", busy);
     const box = tacticsLayer.getBoundingClientRect();
     const seen = new Set();
     for (const { id, entry } of tacticsEntries) {

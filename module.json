@@ -2,7 +2,7 @@
   "id": "fvtt-quest-journal",
   "title": "퀘스트 저널 (Quest Journal)",
   "description": "캐릭터별 퀘스트 로그, 퀘스트 생성기, 보상 분배, 수령 조건, 제공자 표시(느낌표/체크)를 제공합니다.",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "authors": [
     {
       "name": "Quest Journal"
